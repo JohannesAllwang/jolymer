@@ -285,9 +285,10 @@ class REPLICA_SWAXS(GROMACS_SWAXS):
         ax.errorbar(average_df.q, average_df.I, marker='', linestyle='-', color=jocolors.tstum7)
         return ax
 
-    def save_average( self, qmax_rg=0.08):
+    def save_average( self, qmax_rg=0.08, path=None):
         average_df = self.get_average(qmax_rg=qmax_rg)
-        path = Path(self.get_bins_outdir()) / "average.dat"
+        if path is None:
+            path = Path(self.get_bins_outdir()) / "average.dat"
         osu.create_path(path.parent)
         average_df.to_csv(path, sep='\t', index=False)
         return average_df

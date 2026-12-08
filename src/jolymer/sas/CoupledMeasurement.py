@@ -644,11 +644,11 @@ class CoupledMeasurement:
             saxs_path = self.get_saxs_path()
         else:
             saxs_path = directory
-        output = directory / autorg_name
-        files = sorted(directory.glob(pattern))
+        output = saxs_path / autorg_name
+        files = sorted(saxs_path.glob(pattern))
         if not files:
             raise FileNotFoundError(
-                f"No files matching {pattern!r} found in {directory}"
+                f"No files matching {pattern!r} found in {saxs_path}"
             )
         subprocess.run(
             ["autorg", *map(str, files), "-o", str(output)],
@@ -1063,13 +1063,17 @@ class CoupledMeasurement:
         peaks = [tuple(p[key] for key in k if p.get(key) is not None) for p in fit["peaks"]]
         return peaks if sel is None else [peaks[i] for i in sel]
 
-    def fit_peak_profiles(self, peaks):
+    def fit_peak_profiles(self, peaks, cmaxfrac=1.0):
         if self._I is None:
             self.build_saxs_matrix()
         x = np.array([m.time for m in self.saxs_list])
         # peaks rows are (c, s) or (c, s, tau); unpacking the columns picks Gaussian or EMG
         C = self._gauss_design(x, *np.asarray(peaks, float).T)
         valid = np.isfinite(self._I) & np.isfinite(self._sigma) & (self._sigma > 0)
+        # frame-level concentration proxy (total intensity); drop whole frames above the cut
+        conc = np.nansum(np.where(valid, self._I, 0.0), axis=0)
+        keep = conc <= cmaxfrac * conc.max()
+        valid &= keep[None, :]
         P = np.zeros((self._I.shape[0], C.shape[1]))
         for i in range(P.shape[0]):
             v = valid[i]
@@ -1077,27 +1081,52 @@ class CoupledMeasurement:
                 continue
             w = 1.0 / self._sigma[i, v]
             P[i] = np.linalg.lstsq(C[v] * w[:, None], self._I[i, v] * w, rcond=None)[0]
-        self._C, self._P, self._valid = C, P, valid
+        self._C, self._P, self._valid, self._keep = C, P, valid, keep
         return C, P
 
     def get_chi2(self):
         r = np.where(self._valid, (self._I - self._P @ self._C.T) / np.where(self._valid, self._sigma, 1.0), 0.0)
         return (r ** 2).sum(axis=0) / np.maximum(self._valid.sum(axis=0), 1)
 
-    def extract_profile_selected(self, k, cfrac=0.7, chi2_max=3):
+    def extract_profile_selected(self, k, cfrac=0.7, cmaxfrac=0.98, chi2_max=3, sim_max=2):
+        """
+        Frames used for species k must satisfy:
+          1. cfrac*max(c_k) <= c_k <= cmaxfrac*max(c_k)   (above threshold, excluding the very apex)
+          2. survive the frame-level cut from fit_peak_profiles (structure factor)
+          3. fit chi2 < chi2_max
+          4. their individual profile estimate is chi2-similar (< sim_max) to the reference
+             profile, which is averaged from all frames passing 1-3 (i.e. everything except the apex).
+        """
         I, err, c, y = self._I, self._sigma, self._C, self._P
         notk = np.setdiff1d(np.arange(c.shape[1]), k)
         ck = c[:, k]
-        mask = ck >= cfrac * ck.max()
+        ckmax = ck.max()
+        base = (ck >= cfrac * ckmax) & (ck <= cmaxfrac * ckmax) & self._keep
         if chi2_max is not None:
-            mask &= self.get_chi2() < chi2_max
-        if not mask.any():
+            base &= self.get_chi2() < chi2_max
+        if not base.any():
             raise ValueError("No frames satisfy the extraction criteria.")
-        D = I[:, mask] - y[:, notk] @ c[mask][:, notk].T
-        csel = ck[mask]
-        m = csel / (csel @ csel)
-        return dict(I=D @ m, err_I=np.sqrt(err[:, mask] ** 2 @ m ** 2), frames=np.flatnonzero(mask),
-                    mask=mask, weights=m, concentration=csel)
+        # other species subtracted from every candidate frame
+        D = I - y[:, notk] @ c[:, notk].T
+        def average(mask):
+            csel = ck[mask]
+            m = csel / (csel @ csel)
+            return D[:, mask] @ m, np.sqrt(err[:, mask] ** 2 @ m ** 2), m, csel
+        # reference: full extracted profile, excluding only the apex frames
+        I_ref, _, _, _ = average(base)
+        # per-frame profile estimate p_j = D_j / c_j with error err_j / c_j, compared to the reference
+        idx = np.flatnonzero(base)
+        chi2_sim = np.full(I.shape[1], np.inf)
+        for j in idx:
+            v = self._valid[:, j]
+            r = (D[v, j] / ck[j] - I_ref[v]) / (err[v, j] / ck[j])
+            chi2_sim[j] = (r ** 2).mean()
+        mask = base & (chi2_sim < sim_max)
+        if not mask.any():
+            raise ValueError("No frames are chi2-similar to the reference profile.")
+        I_k, err_k, m, csel = average(mask)
+        return dict(I=I_k, err_I=err_k, frames=np.flatnonzero(mask), mask=mask,
+                    weights=m, concentration=csel, I_ref=I_ref, chi2_sim=chi2_sim)
 
     def plot_gauss_summary(self, fit, idxs, wls=(260, 280, 350, 420), results=None,
                        guinier=None, rg_min_frac=0.1):
@@ -1145,12 +1174,26 @@ class CoupledMeasurement:
         amp = fit['uv']['amplitudes']
         xs = [float(re.sub(r"[^\d.]", "", str(name))) for name in amp['index']]
         amp_vals = np.array(amp['values'])
+        for pinot in fit['saxs']['peaks'][ch0].keys():
+            inot = int(pinot.split("eak_")[1])
+            if inot in idxs:
+                print(inot)
+                continue
+            peak_I0, scaled = peak_curve(inot)
+            axI0.plot(t_saxs, peak_I0, linestyle='dotted', marker="")
+            for shift, target, nrm_uv in zip(range(len(targets)), targets, norms):
+                peak_uv = np.array(fit['uv']['peaks'][target][f'peak_{inot}'])
+                axU.plot(t_uv, peak_uv / nrm_uv + shift, linestyle='dotted', marker="")
         for i, color in zip(idxs, colors):
             y, e = (results[i]['I'], results[i]['err_I']) if i in results else (self._P[:, i], None)
             nrm = np.nanmax(y)
-            axx.errorbar(self._q, y / nrm, None if e is None else e / nrm, color=color,
+            scale = 0.8**i
+            axx.errorbar(self._q, scale*y / nrm, None if e is None else scale* e / nrm, color=color,
                          label=f'P{i}', linewidth=1, elinewidth=0.5)
-            axu.plot(xs, amp_vals[:, i] / amp_vals[:, i].max(), label=f'P{i}', color=color)
+            i260 = np.argmin(np.abs(np.array(xs) - 260))
+            i280 = np.argmin(np.abs(np.array(xs) - 280))
+            a260a280 = amp_vals[i260, i] / amp_vals[i280, i]
+            axu.plot(xs, amp_vals[:, i] / amp_vals[:, i].max(), label=f'P{i}; $A_{{260}}/A_{{280}}={a260a280:.2f}$', color=color)
             for shift, target, nrm_uv in zip(range(len(targets)), targets, norms):
                 peak_uv = np.array(fit['uv']['peaks'][target][f'peak_{i}'])
                 axU.plot(t_uv, peak_uv / nrm_uv + shift, color=color)
@@ -1164,6 +1207,7 @@ class CoupledMeasurement:
             # component Rg (only if the Guinier fit worked)
             if guinier is not None and i in guinier and np.isfinite(guinier[i]['Rg']):
                 g = guinier[i]
+                print(i, t_all[results[i]['mask']] if i in results else 'what')
                 tt = t_all[results[i]['mask']] if i in results else t_saxs[[0, -1]]
                 t0, t1 = tt.min(), tt.max()
                 axRg.hlines(g['Rg'], t0, t1, color=color, linewidth=2)
@@ -1174,7 +1218,7 @@ class CoupledMeasurement:
         axx.set_yscale('log')
         axx.set_title('Extracted SAXS profiles')
         axx.set_xlabel(r'$q$ (Å$^{-1}$)')
-        axx.set_ylabel(r'$P(q)$ / $P_{max}$')
+        axx.set_ylabel(r'$I(q)$ [A.U.]')
         axx.set_title('SAXS components')
         axI0.set_xlabel('Time (s)')
         axI0.set_ylabel(r'$I_0$ (a.u.)')

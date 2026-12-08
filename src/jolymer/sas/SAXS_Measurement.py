@@ -297,6 +297,11 @@ class SAXS_Measurement(Measurement):
             kwargs.pop('linestyle')
         else:
             linestyle = self.linestyle
+        if 'elinewidth' in kwargs:
+            elinewidth=kwargs['elinewidth']
+            kwargs.pop('elinewidth')
+        else:
+            elinewidth = 1.0
         if 'color' not in kwargs:
             kwargs['color'] = self.color
         unit = self.angular_unit
@@ -320,7 +325,7 @@ class SAXS_Measurement(Measurement):
 
         markers, caps, bars = ax.errorbar(df.q, (df.I+linear_shift)*scale, df.err_I*scale,
                                           marker=marker, linestyle=linestyle,
-                                          label=label, elinewidth=1.0,  **kwargs)
+                                          label=label, elinewidth=elinewidth,  **kwargs)
         # [bar.set_alpha(0.2) for bar in bars]
 
         ax.set_xlabel(f'q [{str_unit}]')
