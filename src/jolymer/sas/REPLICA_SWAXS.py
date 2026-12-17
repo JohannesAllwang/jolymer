@@ -73,8 +73,6 @@ class REPLICA_SWAXS(GROMACS_SWAXS):
     average_df: pd.DataFrame=None
     time0: float=0.0
 
-    qmin_overlap: float=0.0
-    qmax_overlap: float=np.inf
 
     def __post_init__(self):
         print('replica from:')
@@ -575,8 +573,7 @@ class REPLICA_SWAXS(GROMACS_SWAXS):
                 )
             except:
                 continue
-            dfgs = gs.scale_and_offset_fit(dfd, dfg, qmin=self.qmin_overlap,
-                                           qmax=self.qmax_overlap)["df"]
+            dfgs = gs.scale_and_offset_fit(dfd, dfg)["df"]
             par_values = row[parameters].tolist()
             outdict["dfs"].append(dfgs)
             outdict["bins"].append(bin_name)

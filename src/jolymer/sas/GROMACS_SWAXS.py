@@ -74,6 +74,9 @@ class GROMACS_SWAXS(SAXS_Measurement):
     plot_shortheight: float=2
     plot_longheight: float=4
 
+    qmin_overlap: float=0
+    qmax_overlap: float=np.inf
+
     min_index: int=0
     analysis_results: dict=field(default_factory=dict)
 
@@ -665,6 +668,13 @@ class GROMACS_SWAXS(SAXS_Measurement):
         ax.set_zlabel("$E_{SWAXS}$ [kJ/mol]")
         return ax
 
+    def scale_and_offset_fit(self, *args, **kwargs):
+        if 'qmin' not in kwargs:
+            kwargs['qmin'] = self.qmin_overlap
+        if 'qmax' not in kwargs:
+            kwargs['qmax'] = self.qmax_overlap
+        return SAXS_Measurement.scale_and_offset_fit(self, *args, **kwargs)
+
     def get_average_spectra(self, filename=None, path=None,
                      plot=True, get_Rg=False, maxqfit=np.inf,
                      rerun_filename=None,
@@ -710,7 +720,6 @@ class GROMACS_SWAXS(SAXS_Measurement):
                 df.loc[:, "q"] /= 10
             dfs_for_avg.append(df)
         df = self.get_average_df(dfs_for_avg)
-
         scale = None
         offset = None
              # p0=None, scale=None, offset=None, bounds=(-np.inf, np.inf))
