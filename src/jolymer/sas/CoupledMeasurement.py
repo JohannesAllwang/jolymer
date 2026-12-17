@@ -1088,7 +1088,7 @@ class CoupledMeasurement:
         r = np.where(self._valid, (self._I - self._P @ self._C.T) / np.where(self._valid, self._sigma, 1.0), 0.0)
         return (r ** 2).sum(axis=0) / np.maximum(self._valid.sum(axis=0), 1)
 
-    def extract_profile_selected(self, k, cfrac=0.7, cmaxfrac=0.98, chi2_max=3, sim_max=2):
+    def extract_profile_selected(self, k, cfrac=0.7, cmaxfrac=0.98, chi2_max=3, sim_max=8):
         """
         Frames used for species k must satisfy:
           1. cfrac*max(c_k) <= c_k <= cmaxfrac*max(c_k)   (above threshold, excluding the very apex)
@@ -1129,6 +1129,7 @@ class CoupledMeasurement:
                     weights=m, concentration=csel, I_ref=I_ref, chi2_sim=chi2_sim)
 
     def plot_gauss_summary(self, fit, idxs, wls=(260, 280, 350, 420), results=None,
+                           figsize=(7,7),
                        guinier=None, rg_min_frac=0.1):
         import re
         import matplotlib.pyplot as plt
@@ -1137,7 +1138,7 @@ class CoupledMeasurement:
         results = results or {}
         if self._q is None:
             self.build_saxs_matrix()
-        fig, ((axx, axI0), (axu, axU)) = plt.subplots(nrows=2, ncols=2, figsize=(7, 7))
+        fig, ((axx, axI0), (axu, axU)) = plt.subplots(nrows=2, ncols=2, figsize=figsize)
         t_saxs = np.array(fit['saxs']['time'])
         t_uv = np.array(fit['uv']['time'])
         cols = [str(c) for c in fit['uv']['data']['columns']]

@@ -29,6 +29,8 @@ class Ms:
     ms: list[SAXS_Measurement] = field(default_factory=list)
     model: str = ""
     name: str = ""
+    times: list[float]=field(default_factory=list)
+    datetimes: list[float]=field(default_factory=list)
 
     def __index__(self, index):
         return self.ms[index]
@@ -58,7 +60,6 @@ class Ms:
         self._q = q_values
         self._x = np.arange(self._I.shape[1]) * 2.1
         return self._q, self._I, self._sigma, self._x
-
 
     def get_workdir(self):
         dirname = f'./workdirs/ms_{self.name}'
@@ -262,93 +263,3 @@ class Ms:
         ax.errorbar(xdata, ydata, err_ydata, **kwargs)
         return ax
 
-    def markdown_table(self, fixed_pars=[], e_pars=[], **kwargs):
-        out = '| parameter |'
-        for m in self.ms:
-            out += f'{m.label} |'
-        out += '\n | --- |'
-        for m in self.ms:
-            out += f'--- |'
-        out += '\n'
-        for par in self.model.parameters:
-            out += f'| {par} |'
-            for m in self.ms:
-                if not f'std_{par}' in m.fit_dict:
-                    pass
-                elif m.fit_dict[f'std_{par}'] == 'fixed':
-                    out += '{:.2e} fix |'.format(m.fit_dict[par])
-                elif par in e_pars:
-                    print(m.fit_dict[f'std_{par}'])
-                    out += '{:.2e} |'.format(m.fit_dict[par], m.fit_dict['std_'+par])
-                else:
-                    out += '{:.3g} ± {:.3g} |'.format(m.fit_dict[par], m.fit_dict['std_'+par])
-            out += '\n'
-        if 'beaucage_scale' in self.model.parameters:
-            out += f'| beaucage_C |'
-            for m in self.ms:
-                out += '{:.2e} |'.format(beaucage.get_C(m.fit_dict['beaucage_scale'],
-                                                        m.fit_dict['beaucage_rg'],
-                                                        m.fit_dict['beaucage_exp']))
-            out += '\n'
-        return out
-
-    def markdown_sasview(self):
-        pass
-
-    def markdown_latex_table(self, **kwargs):
-        out = '| parameter |'
-        for m in self.ms:
-            out += f'{m.label} |'
-        out += '\n | --- |'
-        for m in self.ms:
-            out += f' --- |'
-        out += '\n'
-        for par in self.model.parameters:
-            out += f'| ${self.model.pardict["par"]["latex"]}$ |'
-            for m in self.ms:
-                out += '{:.2f} \\pm {:.2f} |'.format(m.fit_dict[par], m.fit_dict['std_'+par])
-            out += '\n'
-        return out
-
-    def to_excel(self, fits=True, onlyraw=False,
-                 outpath='~/test_saxs_to_excel.xlsx',
-                 shiftby=10, **kwargs):
-        datadic = {}
-        fitdic = {}
-        colordic = {'labels': [m.label for m in self.ms],
-                    'color': [matplotlib.colors.to_hex(
-                        m.color) for m in self.ms]}
-        shift = shiftby ** len(self.ms)
-        if 'shifts' in kwargs:
-            shifts = kwargs.pop('shifts')
-        else:
-            shifts = [shift / (shiftby ** i) for i in range(len(self.ms))]
-        for i, m in enumerate(self.ms):
-            shift = shifts[i]
-            dfall = m.get_data(cout=False)
-            df = dfall[m.dataqmin: m.dataqmax]
-            datadic[f'{m.label}_q'] = df.q
-            datadic[f'{m.label}'] = df.I
-            datadic[f'{m.label}_err_I'] = df.err_I
-            if fits:
-                m.fit_dict, m.fit_df = m.model.fit(
-                        m, bounds=m.bounds,
-                        iqmax=m.iqmax, p0=m.p0,
-                        iqmin=m.iqmin,
-                        fixed_parameters=m.fixed_pars)
-                fitdic[f'{m.label}_q'] = df.q
-                fitdic[f'{m.label}'] = df.I * shift
-                fitdic[f'{m.label}_err_I'] = df.err_I * shift
-                fitdic[f'{m.label}_q_fit'] = m.fit_df.q
-                fitdic[f'{m.label}_I_fit'] = m.fit_df.fit * shift
-        df_data = pd.DataFrame(datadic)
-        df_color = pd.DataFrame(colordic)
-        if fits:
-            df_fit = pd.DataFrame(fitdic)
-            df_par = self.get_results()
-        with pd.ExcelWriter(outpath) as writer:
-            df_data.to_excel(writer, sheet_name='data')
-            df_color.to_excel(writer, sheet_name='color')
-            if fits:
-                df_fit.to_excel(writer, sheet_name='fit')
-                df_par.to_excel(writer, sheet_name='par')

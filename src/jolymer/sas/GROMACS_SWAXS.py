@@ -168,6 +168,40 @@ class GROMACS_SWAXS(SAXS_Measurement):
     def get_spectra_filename(self):
         return join(self.path, self.spectra_name)
 
+    def get_waxs_spectra(self, filename, include1=False, every_n=1, max_out=np.inf):
+        out = {'dfs': [],
+               'times': []}
+        with open(filename) as f:
+            start_row = 0
+            time = 0
+            plot = 0 if include1 else 1
+            for i, line in enumerate(f):
+                if len(line.split('simulation step')) > 1:
+                    time = float(line.split('step')[1])
+                if line == '@type xydy\n':
+                    start_row = i+1
+                if line == '&\n':
+                    end_row = i-2
+                    if start_row>0 and (plot%every_n)==0 and len(out['dfs'])<max_out:
+                        df = pd.read_csv(filename, skiprows=start_row, nrows=end_row-start_row, sep=r'\s+',
+                                        names=['q', 'I', 'err_I', 'I2', 'I3', 'I4'])
+                        out['dfs'].append(df)
+                        out['times'].append(time)
+                    # time += 1
+                    plot += 1
+            df = pd.read_csv(filename, skiprows=end_row+5, sep=r'\s+',
+                            names=['q', 'I', 'err_I', 'I2', 'I3', 'I4'])
+            out['dfs'].append(df)
+            out['times'].append(time)
+        try:
+            df_final = self.get_gromacs(path='', filename=filename.replace('spectra.xvg', 'final.xvg'))
+            out['df_final'] = df_final
+            print('added final')
+        except:
+            out['df_final'] = None
+            print('no _final found')
+        return out
+
     def get_rg(self, path=None, filename=None):
         if path is None:
             path = self.mdpath

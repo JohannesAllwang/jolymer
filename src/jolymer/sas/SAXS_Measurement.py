@@ -10,13 +10,37 @@ from pylab import cm
 import matplotlib.pyplot as plt
 import pandas as pd
 import subprocess
+import datetime as dt
+from typing import ClassVar
 
 import shutil
 import os
 import tempfile
+from importlib.resources import files
+from pathlib import Path
 
 import sasmodels
 from sasmodels import data as sasmodels_data
+# import importlib
+
+# def _require(module: str, extra: str = "detector"):
+#     try:
+#         return importlib.import_module(module)
+#     except ImportError as e:
+#         raise ImportError(
+#             f"'{module}' is needed for this feature: pip install jolymer[{extra}]"
+#         ) from e
+
+# # in the detector subclass
+# def get_sasImage(self, filename=None, frame=None):
+#     fabio = _require("fabio")
+#     path = Path(filename) if filename else self.get_filename_sasImage()
+#     if not path.is_file():
+#         raise FileNotFoundError(f"Detector image not found: {path}")
+#     try:
+#         return fabio.open(path, frame=frame).data
+#     except Exception as e:
+#         raise OSError(f"Could not read frame {frame} of {path}") from e
 import pyFAI
 import fabio
 
@@ -38,10 +62,10 @@ def _colorbar(mappable):
     plt.sca(last_axes)
     return cbar
 
-@dataclass
+@dataclass(eq=False)
 class SAXS_Measurement(Measurement):
 
-    instrument = 'no instrument'
+    instrument: ClassVar[str] = "no instrument"
 
     rawpath: str= ''
     path: str = '~'
@@ -60,7 +84,10 @@ class SAXS_Measurement(Measurement):
     imagepath: str=''
     waxs_imagepath: str=''
 
+    data_df: pd.DataFrame=None
     seqi: int=0
+    time: float=0.0
+    datetime: dt.datetime | None = None
 
     def __post_init__(self):
         if self.angular_unit=='A':
@@ -71,50 +98,34 @@ class SAXS_Measurement(Measurement):
     def get_filename(self):
         return join(self.path, self.filename)
 
-    def get_data(self, engine='pandas', **kwargs):
-        """
-        Reads the data file at self.path / self.filename
-        Alternatively, a path can be provided as a keyword argument.
-        """
-        # from io import StringIO
-        qmax = np.inf
-        if 'qmax' in kwargs:
-            qmax = kwargs.pop('qmax')
-        qmin = 0
-        if 'qmin' in kwargs:
-            qmax = kwargs.pop('qmin')
-        if 'angular_unit' in kwargs:
-            angular_unit = kwargs.pop('angular_unit')
+    _Q_TO_NM = {"nm": 1.0, "A": 10.0}
+
+    def _q_factor(self, src: str, dst: str) -> float:
+        """Multiply q given in `src` by this to get q in `dst`."""
+        return self._Q_TO_NM[src] / self._Q_TO_NM[dst]
+
+    def get_data(self, engine="pandas", reload=False, angular_unit=None,
+                 qmin=0.0, qmax=np.inf, scale=1.0, path=None, **load_kwargs):
+        if engine not in {"pandas", "sasview"}:
+            raise ValueError(f"engine {engine!r} not implemented!")
+        if engine == "sasview":
+            return self.load_data_without_nan_rows(path or self.get_filename(), **load_kwargs)
+        if self.data_df is None or reload or path is not None:
+            raw = self.load_data_without_nan_rows(path or self.get_filename(), **load_kwargs)
+            df = pd.DataFrame({"q": raw.x, "I": raw.y, "err_I": raw.dy})
+            df = df.replace([np.inf, -np.inf], np.nan).dropna()   # NaN rows ignored
+            if path is None:                                      # only cache the default file
+                self.data_df = df
         else:
-            angular_unit = self.angular_unit
-        path = self.get_filename()
-        if 'path' in kwargs:
-            path = kwargs.pop('path')
-            if path is None:
-                path = self.get_filename()
-        scale = 1
-        if 'scale' in kwargs:
-            scale = kwargs.pop('scale')
-        self.data1d = SAXS_Measurement.load_data_without_nan_rows(path, **kwargs)
-        if engine == 'sasview':
-            return self.data1d
-        elif engine == 'pandas':
-            outdict = {'q': self.data1d.x,
-                       'I': self.data1d.y*scale,
-                       'err_I': self.data1d.dy*scale}
-        df = pd.DataFrame(outdict)
-        # adjust q depending on if the required unit is the output unit:
-        if angular_unit == 'nm':
-            if self.angular_unit == 'A':
-                df.q = df.q*10
-        if angular_unit == 'A':
-            if self.angular_unit == 'nm':
-                df.q = df.q/10
-        df = df[df.q<self.qmax]
-        df = df[df.q<qmax]
-        df = df[df.q>self.qmin]
-        df = df[df.q>qmin]
-        return df
+            df = self.data_df
+        unit = angular_unit or self.angular_unit
+        f = self._q_factor(self.angular_unit, unit)
+        lo = max(self.qmin, qmin / f)          # filter in native units
+        hi = min(self.qmax, qmax / f)
+        out = df[(df.q > lo) & (df.q < hi)].copy()
+        out["q"] *= f
+        out[["I", "err_I"]] *= scale
+        return out
 
     def save_data(self, filepath, df=None, **kwargs):
         if df is None:
@@ -142,29 +153,6 @@ class SAXS_Measurement(Measurement):
             else:
                 return fabio.open(filename, frame=frame)
 
-    def get_gromacs(self, path=None, filename='waxs_final.xvg'):
-        gromacs_path = path
-        if path is None:
-            gromacs_path = self.gromacs_path
-        filename = join(gromacs_path, filename)
-        with open(filename) as f:
-            i = 0
-            for line in f:
-                if line == '@type xydy\n':
-                    skiprows = i+1
-                if line == '&\n':
-                    print(line)
-                    nrows = i - skiprows
-                    break
-                i += 1
-        print('skiprows', skiprows)
-        print('nrows', nrows)
-        df = pd.read_csv(filename,
-                 sep=r'\s+', names=['q', 'I', 'err_I'], skiprows=skiprows,
-                 nrows = nrows,
-                 dtype=np.float64)
-        return df
-
     def pyfai_integrate1d(self, mask=None):
         masked_image = self.get_masked()
         nbins=200.
@@ -177,7 +165,6 @@ class SAXS_Measurement(Measurement):
                                                            detector='pilatus300k')
         # ai.setFit2D(sdd, centerx, centery)
         ai.wavelength = masked_image.wavelength[0] * 10**-10
-
         q, I, err_I = ai.integrate1d(data=masked_image.data, npt=nbins,
                                      unit="q_nm^-1", mask=masked_image.mask,
                                      error_model='poisson', correctSolidAngle=True)
@@ -229,54 +216,17 @@ class SAXS_Measurement(Measurement):
             file_path = self.get_filename()
         if out_path is None:
             out_path = self.get_workdir()
-        script_path = '/home/johannes/pCloudDrive/gromacs/odna_cufix/ac6/smooth-saxs-curve.sh'
+        SCRIPTS = files("jolymer.scripts")
+        script_path = str(SCRIPTS / 'smooth-saxs-curve.sh')
         result = subprocess.run(['bash', script_path, '-f', file_path],
                                 cwd=out_path)
         return result
 
-    def get_waxs_spectra(self, filename, include1=False, every_n=1, max_out=np.inf):
-        out = {'dfs': [],
-               'times': []}
-        with open(filename) as f:
-            start_row = 0
-            time = 0
-            plot = 0 if include1 else 1
-            for i, line in enumerate(f):
-                if len(line.split('simulation step')) > 1:
-                    time = float(line.split('step')[1])
-                if line == '@type xydy\n':
-                    start_row = i+1
-                if line == '&\n':
-                    end_row = i-2
-                    if start_row>0 and (plot%every_n)==0 and len(out['dfs'])<max_out:
-                        df = pd.read_csv(filename, skiprows=start_row, nrows=end_row-start_row, sep=r'\s+',
-                                        names=['q', 'I', 'err_I', 'I2', 'I3', 'I4'])
-                        out['dfs'].append(df)
-                        out['times'].append(time)
-                    # time += 1
-                    plot += 1
-            df = pd.read_csv(filename, skiprows=end_row+5, sep=r'\s+',
-                            names=['q', 'I', 'err_I', 'I2', 'I3', 'I4'])
-            out['dfs'].append(df)
-            out['times'].append(time)
-        try:
-            df_final = self.get_gromacs(path='', filename=filename.replace('spectra.xvg', 'final.xvg'))
-            out['df_final'] = df_final
-            print('added final')
-        except:
-            out['df_final'] = None
-            print('no _final found')
-        return out
-
-
     def plot_data(self, label=None, scale=1, buf=False,
                   linear_shift=0, path=None, **kwargs):
-        df = self.get_data(path=path)
+        df = self.get_data(path=path).copy()
         if buf==True:
-            df = self.get_averaged(buf=True)
-        if 'figure' in kwargs:
-            fig, ax = kwargs['figure']
-            kwargs.pop('figure')
+            df = self.get_averaged(buf=True).copy()
         if 'ax' in kwargs:
             ax = kwargs['ax']
             kwargs.pop('ax')
@@ -322,12 +272,10 @@ class SAXS_Measurement(Measurement):
         if 'every_n' in kwargs:
             every_n = kwargs.pop('every_n')
         df = df[::every_n]
-
         markers, caps, bars = ax.errorbar(df.q, (df.I+linear_shift)*scale, df.err_I*scale,
                                           marker=marker, linestyle=linestyle,
                                           label=label, elinewidth=elinewidth,  **kwargs)
         # [bar.set_alpha(0.2) for bar in bars]
-
         ax.set_xlabel(f'q [{str_unit}]')
         ax.set_ylabel('Intensity [cm$^{-1}$]')
         ax.set_xscale('log')
@@ -338,9 +286,6 @@ class SAXS_Measurement(Measurement):
         df = self.get_data()
         if buf==True:
             df = self.get_averaged(buf=True)
-        if 'figure' in kwargs:
-            fig, ax = kwargs['figure']
-            kwargs.pop('figure')
         if 'ax' in kwargs:
             ax = kwargs['ax']
             kwargs.pop('ax')
@@ -369,22 +314,18 @@ class SAXS_Measurement(Measurement):
         markers, caps, bars = ax.errorbar(df.q, df.I*df.q*df.q*scale, df.err_I*df.q*df.q*scale,
                                           marker=marker, linestyle=linestyle,
                                           label=label, elinewidth=1.0,  **kwargs)
-        # [bar.set_alpha(0.2) for bar in bars]
-
         ax.set_xlabel(f'q [{self.str_angular_unit}]')
         ax.set_ylabel('Intensity $\\cdot q^2$ [A.U.]')
         return ax
 
-    def get_workdir(self):
-        dirname = f'./workdirs/{self.name}'
-        return dirname
+    def get_workdir(self, base: str | Path | None = None) -> Path:
+        return Path(base) if base else Path.cwd() / "workdirs" / self.name
 
-    def make_workdir(self, dirname=None):
-        if dirname is None:
-            dirname = self.get_workdir()
-        osu.create_path('workdirs')
-        osu.create_path(dirname)
-        shutil.copyfile(self.get_filename(), join(dirname, 'data.dat'))
+    def make_workdir(self, dirname=None) -> Path:
+        dirname = Path(dirname) if dirname else self.get_workdir()
+        dirname.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.get_filename(), dirname / "data.dat")
+        return dirname
 
     @staticmethod
     def get_crysol(path):
@@ -403,7 +344,7 @@ class SAXS_Measurement(Measurement):
         err_data = df.err_I
         chi2 = np.sum(((data - fit) / err_data)**2 /
                              (len(df) - 1))
-        return df_fit, chi2
+        return chi2
 
     @staticmethod
     def load_data_without_nan_rows(path, **kwargs):
@@ -424,7 +365,6 @@ class SAXS_Measurement(Measurement):
         finally:
             os.remove(tmp_path)
         return data
-
 
     @staticmethod
     def load_autorg(path, dt=2.1):
@@ -457,62 +397,42 @@ class SAXS_Measurement(Measurement):
         df = df.sort_values("x").reset_index(drop=True)
         return df
 
-    def scale_and_offset_fit(self, df_ref, df_scale, p0=None,
-                             scale=None, offset=None,
-                             bounds=(-np.inf, np.inf), weight_data=True):
-        """Fit scale and offset of y_original to match y_intact."""
-        import numpy as np
-        from scipy import optimize
-        from scipy.interpolate import interp1d
-        outdict = {}
-        # Interpolate y_original onto the x-values of y_intact
-        df_ref_out = df_ref[df_ref.q < np.max(df_scale.q)]
-        df_ref_out = df_ref_out[df_ref_out.q > np.min(df_scale.q)]
-        f = interp1d(df_scale.q, df_scale.I, kind='cubic')
-        df_scale_out = pd.DataFrame({'q': df_ref_out.q,
-                                     'I': f(df_ref_out.q)})
-        if 'err_I' in df_scale.keys():
-            err_f = interp1d(df_scale.q, df_scale.err_I, kind='cubic')
-            df_scale_out = pd.DataFrame({'q': df_ref_out.q,
-                                         'I': f(df_ref_out.q),
-                                         'err_I': err_f(df_ref_out.q)})
-        # Fit scale and offset
-        def linear_model(y, scale, offset):
-            """Linear model."""
-            return scale * y + offset
-        if scale is None and offset is None:
-            popt, pcov = optimize.curve_fit(linear_model, df_scale_out.I, df_ref_out.I,
-                                         sigma=(df_ref_out.err_I), p0=p0, bounds=bounds)
-            scale, offset = popt
-            err_scale, err_offset = np.sqrt(np.diag(pcov))
+    def scale_and_offset_fit(self, df_ref, df_scale, scale=None, offset=None,
+                             bounds=((-np.inf, -np.inf), (np.inf, np.inf))):
+        """Fit I_ref ≈ scale * I_scale + offset on the overlapping q range."""
+        from scipy.optimize import lsq_linear
+        s = df_scale.sort_values("q")
+        ref = df_ref[(df_ref.q >= s.q.min()) & (df_ref.q <= s.q.max())].sort_values("q")
+        q = ref.q.to_numpy()
+        I_s = np.interp(q, s.q, s.I)
+        sigma = ref.err_I.to_numpy()
+        y = ref.I.to_numpy().copy()
+        cols, free, lb, ub = [], [], [], []
+        if scale is None:
+            cols.append(I_s); free.append("scale"); lb.append(bounds[0][0]); ub.append(bounds[1][0])
         else:
-            err_scale, err_offset = [None, None]
-            # print('using input scale and offset parameters')
-        df_scale_out.I = scale * df_scale_out.I + offset
-        if 'err_I' in df_scale_out.keys():
-            df_scale_out.err_I = scale * df_scale_out.err_I
-        df_scale_out['res'] = (df_ref_out['I'] - df_scale_out['I']) / df_ref_out.err_I
-        outdict['df'] = df_scale_out
-        outdict['df_ref'] = df_ref_out
-        outdict['chi2'] = self.get_chi2(df_ref_out, df_scale_out)[1]
-        outdict['scale'] = scale
-        outdict['offset'] = offset
-        outdict['err_scale'] = err_scale
-        outdict['err_offset'] = err_offset
-        return outdict
-
-    def bin_data(self, df, qs):
-        from scipy.interpolate import interp1d
-        f = interp1d(df.q, df.I, kind='linear')
-        binned_df = pd.DataFrame({'q': qs,
-                                  'I': f(qs)})
-        if 'err_I' in df.keys():
-            err_f = interp1d(df.q, df.err_I, kind='linear')
-            binned_df = pd.DataFrame({'q': qs,
-                                     'I': f(qs),
-                                     'err_I': err_f(qs)})
-        return binned_df
-
+            y -= scale * I_s
+        if offset is None:
+            cols.append(np.ones_like(q)); free.append("offset"); lb.append(bounds[0][1]); ub.append(bounds[1][1])
+        else:
+            y -= offset
+        best = {"scale": scale, "offset": offset}
+        err = {"scale": None, "offset": None}
+        if free:
+            A = np.column_stack(cols) / sigma[:, None]
+            sol = lsq_linear(A, y / sigma, bounds=(lb, ub))
+            cov = np.linalg.inv(A.T @ A)
+            for name, val, e in zip(free, sol.x, np.sqrt(np.diag(cov))):
+                best[name], err[name] = val, e
+        model = best["scale"] * I_s + best["offset"]
+        res = (ref.I.to_numpy() - model) / sigma
+        dof = len(q) - len(free)
+        out = pd.DataFrame({"q": q, "I": model, "res": res})
+        if "err_I" in s:
+            out["err_I"] = abs(best["scale"]) * np.interp(q, s.q, s.err_I)
+        return {"df": out, "df_ref": ref, "scale": best["scale"], "offset": best["offset"],
+                "err_scale": err["scale"], "err_offset": err["offset"],
+                "chi2": float(np.sum(res**2) / dof) if dof > 0 else np.nan}
 
     def get_rg(self, df=None, qmin=0, qmax=10,
                plot=False, Rg0=1, I00=None, ax=None,
@@ -554,7 +474,6 @@ class SAXS_Measurement(Measurement):
         sxx  = cumsum(w * x**2)
         sxy  = cumsum(w * x * y)
         syy  = cumsum(w * y**2)
-        best = None
         best = None
         n_search = min(n, 50)
         for i in range(n_search - min_points + 1):
@@ -666,45 +585,4 @@ class SAXS_Measurement(Measurement):
             Iplot = I0 * np.exp(-(Rg * qplot)**2 / 3)
             ax.plot(qplot, Iplot, '-.', label='Guinier fit')
         return outdict
-
-
-def gen_guinier_fitfunc(alpha):
-    def inner(q, Rg, A):
-        if alpha == 0:
-            pre = 1
-        elif alpha == 1 or alpha == 2:
-            pre = alpha * np.pi * q ** -alpha
-        else:
-            raise TypeError('alpha needs to be in 0,1,2')
-
-        I = pre * A * np.exp(-Rg ** 2 * q ** 2 / (3 - alpha))
-        return I
-    return inner
-
-def guinier_porod_3D(q, Rg1, s1, Rg2, s2, G2, dd):
-    q = np.atleast_1d(q)
-
-    # define parameters for smooth transitions
-    Q1 = (1 / Rg1) * ((dd - s1) * (3 - s1) / 2) ** 0.5
-    Q2 = ((s1 - s2) / (2 / (3 - s2) * Rg2 ** 2 - 2 / (3 - s1) * Rg1 ** 2)) ** 0.5
-    G1 = G2 / (np.exp(-Q2 ** 2 * (Rg1 ** 2 / (3 - s1) -
-                                  Rg2 ** 2 / (3 - s2))) * Q2 ** (s2 - s1))
-    D = G1 * np.exp(-Q1 ** 2 * Rg1 ** 2 / (3 - s1)) * Q1 ** (dd - s1)
-
-    # define functions in different regions
-    def _I1_3regions(q):
-        res = G2 / q ** s2 * np.exp(-q ** 2 * Rg2 ** 2 / (3 - s2))
-        return res
-
-    def _I2_3regions(q):
-        res = G1 / q ** s1 * np.exp(-q ** 2 * Rg1 ** 2 / (3 - s1))
-        return res
-
-    def _I3_3regions(q):
-        res = D / q ** dd
-        return res
-
-    I = np.piecewise(q, [q < Q2, (Q2 <= q) & (q < Q1), q >= Q1],
-                     [_I1_3regions, _I2_3regions, _I3_3regions])
-    return I
 
