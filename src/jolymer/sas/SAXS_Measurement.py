@@ -398,11 +398,17 @@ class SAXS_Measurement(Measurement):
         return df
 
     def scale_and_offset_fit(self, df_ref, df_scale, scale=None, offset=None,
-                             bounds=((-np.inf, -np.inf), (np.inf, np.inf))):
+                             bounds=((-np.inf, -np.inf), (np.inf, np.inf)),
+                             qmin=0, qmax=np.inf):
         """Fit I_ref ≈ scale * I_scale + offset on the overlapping q range."""
         from scipy.optimize import lsq_linear
-        s = df_scale.sort_values("q")
-        ref = df_ref[(df_ref.q >= s.q.min()) & (df_ref.q <= s.q.max())].sort_values("q")
+        s = df_scale[
+            (df_scale.q >= qmin) & (df_scale.q <= qmax)
+        ].sort_values("q")
+        ref = df_ref[
+            (df_ref.q >= max(s.q.min(), qmin)) &
+            (df_ref.q <= min(s.q.max(), qmax))
+        ].sort_values("q")
         q = ref.q.to_numpy()
         I_s = np.interp(q, s.q, s.I)
         sigma = ref.err_I.to_numpy()
