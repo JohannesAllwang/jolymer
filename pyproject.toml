@@ -34,6 +34,8 @@ dependencies = [
     "pyqtgraph",
     "sasmodels",
 ]
+[project.optional-dependencies]
+detector = ["pyFAI", "fabio"]
 
 [project.scripts]
 jolymer-regals = "jolymer.gui.regals.app:main"
