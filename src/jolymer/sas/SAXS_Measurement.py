@@ -464,7 +464,19 @@ class SAXS_Measurement(Measurement):
         err_I = datadf.err_I.to_numpy()
         n = len(q)
         if n < min_points:
-            raise ValueError(f"Not enough points for Guinier fit: {n}")
+            print(f"Not enough points for Guinier fit: {n}")
+            outdict = {
+                'Rg': np.nan,
+                'err_Rg': np.nan,
+                'I0': np.nan,
+                'err_I0': np.nan,
+                'chi2': np.nan,
+                'qmin_fit': qfit[0],
+                'qmax_fit': qfit[-1],
+                'qRg': np.nan,
+                'n_points': npoints
+            }
+            return outdict
         # Linearized Guinier equation:
         # ln(I) = intercept + slope * q^2
         x = q**2
