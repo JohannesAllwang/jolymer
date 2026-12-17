@@ -475,7 +475,7 @@ class SAXS_Measurement(Measurement):
                 'qmin_fit': np.nan,
                 'qmax_fit': np.nan,
                 'qRg': np.nan,
-                'n_points': npoints
+                'n_points': n
             }
             return outdict
         # Linearized Guinier equation:
