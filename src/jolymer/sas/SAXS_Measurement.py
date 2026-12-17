@@ -471,8 +471,8 @@ class SAXS_Measurement(Measurement):
                 'I0': np.nan,
                 'err_I0': np.nan,
                 'chi2': np.nan,
-                'qmin_fit': qfit[0],
-                'qmax_fit': qfit[-1],
+                'qmin_fit': q.min(),
+                'qmax_fit': q.max(),
                 'qRg': np.nan,
                 'n_points': npoints
             }
