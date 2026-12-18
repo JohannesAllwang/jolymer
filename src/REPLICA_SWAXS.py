@@ -176,7 +176,7 @@ class REPLICA_SWAXS(GROMACS_SWAXS):
             )
         return selected
 
-    def get_rg_dataframe(self, time0=None, qmax=0.08):
+    def get_rg_dataframe(self, time0=None):
         rows = []
         for irep, gs in enumerate(self.gss):
             outdict = gs.plot_spectra(plot=False,
@@ -187,7 +187,7 @@ class REPLICA_SWAXS(GROMACS_SWAXS):
                         outdict["Rg"], outdict["err_Rg"])):
                 if ispec < gs.min_index:
                     continue
-                rgdict = SAXS_Measurement.get_rg(self, df=df, qmax=qmax)
+                rgdict = SAXS_Measurement.get_rg(self, df=df)
                 try:
                     rows.append({
                         "replica": irep,
@@ -212,14 +212,13 @@ class REPLICA_SWAXS(GROMACS_SWAXS):
     def plot_rg_colored_spectra(
         self,
         ax=None,
-        qmax_rg=0.08,
         highlight="best_chi2",
         cmap="plasma"):
         if ax is None:
             fig, ax = plt.subplots(figsize=(4,3))
         else:
             fig = ax.figure
-        rgdf = self.get_rg_dataframe(qmax=qmax_rg)
+        rgdf = self.get_rg_dataframe()
         rgdf = rgdf[np.isfinite(rgdf.Rg)]
         norm = Normalize(
             rgdf.Rg.min(),
@@ -262,7 +261,7 @@ class REPLICA_SWAXS(GROMACS_SWAXS):
     def get_average( self,
                     qmax_rg=0.08):
         if self.average_df is None:
-            rgdf = self.get_rg_dataframe(qmax=qmax_rg)
+            rgdf = self.get_rg_dataframe()
             dfs = []
             for _, row in rgdf.sort_values("Rg").iterrows():
                 dfs.append(row.df)
@@ -282,12 +281,12 @@ class REPLICA_SWAXS(GROMACS_SWAXS):
         self.gss[0].plot_data(color=jocolors.tstum1, marker='o',
                               linestyle='',
                               ax=ax, unit='A')
-        average_df = self.get_average(qmax_rg=qmax_rg)
+        average_df = self.get_average()
         ax.errorbar(average_df.q, average_df.I, marker='', linestyle='-', color=jocolors.tstum7)
         return ax
 
     def save_average( self, qmax_rg=0.08, path=None):
-        average_df = self.get_average(qmax_rg=qmax_rg)
+        average_df = self.get_average()
         if path is None:
             path = Path(self.get_bins_outdir()) / "average.dat"
         osu.create_path(path.parent)
@@ -302,7 +301,7 @@ class REPLICA_SWAXS(GROMACS_SWAXS):
             weighted=False):
         if ax is None:
             fig, ax = plt.subplots()
-        rgdf = self.get_rg_dataframe(qmax=qmax_rg)
+        rgdf = self.get_rg_dataframe()
         rg = rgdf.Rg.values
         chi2 = rgdf.chi2.values
         mask = np.isfinite(rg)

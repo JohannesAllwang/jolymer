@@ -676,7 +676,7 @@ class GROMACS_SWAXS(SAXS_Measurement):
         return SAXS_Measurement.scale_and_offset_fit(self, *args, **kwargs)
 
     def get_average_spectra(self, filename=None, path=None,
-                     plot=True, get_Rg=False, maxqfit=np.inf,
+                     plot=False, get_Rg=False, maxqfit=np.inf,
                      rerun_filename=None,
                      time_interval=(0, np.inf), angular_unit='A',
                       every_n=1, max_out=1000, index_list=None,
@@ -715,7 +715,6 @@ class GROMACS_SWAXS(SAXS_Measurement):
             if time_ns>time_interval[1]:
                 continue
             df['fit'] = df.I
-            df = df[df.q>0.15]
             if angular_unit == "A":  # Ångström
                 df.loc[:, "q"] /= 10
             dfs_for_avg.append(df)
@@ -723,18 +722,7 @@ class GROMACS_SWAXS(SAXS_Measurement):
         scale = None
         offset = None
              # p0=None, scale=None, offset=None, bounds=(-np.inf, np.inf))
-        print('maxqfit', maxqfit, 'dfqmax', df.q.max())
-        if maxqfit < df.q.max():
-            if rerun_filename is None:
-                df_maxqfit = df.copy()
-            else:
-                df_maxqfit = ''
-            df_maxqfit = df_maxqfit[df_maxqfit.q < maxqfit]
-            odict = self.scale_and_offset_fit(df_data, df_maxqfit)
-            scale = odict['scale']
-            offset = odict['offset']
-            print('maxq', scale, offset)
-        odict = self.scale_and_offset_fit(df_data, df, scale=scale, offset=offset)
+        odict = self.scale_and_offset_fit(df_data, df)
         df = odict['df']
         chi2 = odict['chi2']
         if get_Rg:
@@ -750,20 +738,22 @@ class GROMACS_SWAXS(SAXS_Measurement):
                 outkey = 'Rchi2' if key == 'chi2' else key
                 outdict.setdefault(outkey, []).append(value)
         outdict['df'].append(df)
+        outdict['df_scaled'].append(odict['df_scaled'])
         outdict['chi2'].append(chi2)
         return outdict
 
-    def plot_spectra(self, filename=None, path=None, plot=True,
+    def plot_spectra(self, filename=None, path=None, plot=False,
                      get_Rg=False, maxqfit=np.inf, rerun_filename=None,
                      Rg_filter=(0, np.inf), chi2_filter=(0, np.inf),
                      angular_unit='A', every_n=1, max_out=1000, index_list=None,
                      spectra_colors=None, spectra_legend=True,
                      inset=False, inset_xlim=None, inset_ylim=None,
-                     spectra_timeis=[0,200], q_cutoff=0.15, label_addon='', **kwargs):
+                     spectra_timeis=[0,200], q_cutoff=0.0, label_addon='', **kwargs):
         path = self.mdpath if path is None else path
         filename = self.spectra_filename if filename is None else filename
         file = Path(path, filename) if filename is not None else self.get_spectra_filename()
-        outdict = { 'time': [], 'df': [], 'chi2': [], 'Rg': [], 'err_Rg': [],
+        outdict = { 'time': [], 'df': [], 'df_scaled': [],
+                   'chi2': [], 'Rg': [], 'err_Rg': [],
                     'Rchi2': [], 'I0': [], 'err_I0': [], 'qmin_fit': [], 'qmax_fit': [],
                    'qRg': [], 'n_points': [] }
         df_data = self.get_data(angular_unit=angular_unit, scale=self.shift)
@@ -798,22 +788,23 @@ class GROMACS_SWAXS(SAXS_Measurement):
         for i, (dff, time) in enumerate(zip(dfs, times)):
             df = dff.copy()
             df = self._prepare_spectrum(df, angular_unit=angular_unit, q_cutoff=q_cutoff)
-            df, chi2 = self._fit_spectrum(df_data, df, maxqfit=maxqfit)
+            df, df_scaled, chi2 = self._fit_spectrum(df_data, df, maxqfit=maxqfit)
             if not (chi2_filter[0] <= chi2 <= chi2_filter[1]): continue
             time_ns = time * 2e-6
             if get_Rg:
-                Rgdict = self._compute_rg(df, angular_unit=angular_unit, plot=plot, ax=ax)
+                Rgdict = self._compute_rg(df, angular_unit=angular_unit, plot=False, ax=ax)
                 Rg = Rgdict['Rg']
                 # if not (Rg_filter[0] <= Rg <= Rg_filter[1]): continue
                 for k, v in Rgdict.items():
                     if k == 'chi2': outdict['Rchi2'].append(v)
                     else: outdict[k].append(v)
             outdict['df'].append(df)
+            outdict['df_scaled'].append(df_scaled)
             outdict['chi2'].append(chi2)
             outdict['time'].append(time_ns)
             if plot:
                 # self._plot_single(ax, ax_res, df, chi2, time_ns, i, spectra_colors, spectra_legend)
-                self._plot_single(ax, ax_res, df, chi2, time_ns, i, spectra_colors, spectra_legend,
+                self._plot_single(ax, ax_res, df, df_scaled, chi2, time_ns, i, spectra_colors, spectra_legend,
                                   maxqfit=maxqfit, ax_inset=ax_inset)
         if plot:
             ax.legend(fontsize='x-small')
@@ -840,19 +831,17 @@ class GROMACS_SWAXS(SAXS_Measurement):
             odict = self.scale_and_offset_fit(df_data, df_fit)
             scale, offset, chi2 = odict['scale'], odict['offset'], odict['chi2']
         odict = self.scale_and_offset_fit(df_data, df, scale=scale, offset=offset)
-        return odict['df'], chi2 if chi2 is not None else odict['chi2']
+        return odict['df'], odict['df_scaled'], chi2 if chi2 is not None else odict['chi2']
 
     def _compute_rg(self, df, angular_unit='A', plot=False, ax=None):
-        qmin, qmax = 0.02, 0.05
         dfr = df.copy()
-        if angular_unit == 'A': dfr.q *= 10; qmin, qmax = 10*qmin, 10*qmax
-        return SAXS_Measurement.get_rg(self, df=dfr, plot=plot, ax=ax, qmin=qmin, qmax=qmax)
+        return SAXS_Measurement.get_rg(self, df=dfr, plot=plot, ax=ax)
 
-    def _plot_single(self, ax, ax_res, df, chi2, time_ns, i, spectra_colors, spectra_legend, maxqfit=np.inf, ax_inset=None):
+    def _plot_single(self, ax, ax_res, df, df_scaled, chi2, time_ns, i, spectra_colors, spectra_legend, maxqfit=np.inf, ax_inset=None):
         color = spectra_colors[i] if spectra_colors is not None else None
         label = spectra_legend[i] if isinstance(spectra_legend, list) else (f'$t = {time_ns:.1f}$ ns; $\\chi^2={chi2:.1f}$' if spectra_legend else None)
-        ax.errorbar(df.q, df.I, fmt='-', color=color, label=label)
-        ax_res.errorbar(df[df.q<maxqfit].q, df[df.q<maxqfit].res, fmt='-', color=color)
+        ax.errorbar(df_scaled.q, df_scaled.I, fmt='-', color=color, label=label)
+        ax_res.errorbar(df.q, df.res, fmt='-', color=color)
         if ax_inset is not None: ax_inset.errorbar(df.q, df.I, fmt='-', color=color, label=label)
 
     def get_Ree(self, selection="nucleic and name P",

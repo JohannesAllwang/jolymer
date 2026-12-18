@@ -400,26 +400,40 @@ class SAXS_Measurement(Measurement):
     def scale_and_offset_fit(self, df_ref, df_scale, scale=None, offset=None,
                              bounds=((-np.inf, -np.inf), (np.inf, np.inf)),
                              qmin=0, qmax=np.inf):
-        """Fit I_ref ≈ scale * I_scale + offset on the overlapping q range."""
+        """Fit I_ref ≈ scale * I_scale + offset on the overlapping q range.
+        If return_full=True, return the entire rescaled df_scale, with
+        residuals only populated in the fitting overlap.
+        """
         from scipy.optimize import lsq_linear
+        # Restrict fitting data to requested q range
         s = df_scale[
             (df_scale.q >= qmin) & (df_scale.q <= qmax)
         ].sort_values("q")
+        if s.empty:
+            raise ValueError("No df_scale points within qmin/qmax.")
         ref = df_ref[
-            (df_ref.q >= max(s.q.min(), qmin)) &
-            (df_ref.q <= min(s.q.max(), qmax))
+            (df_ref.q >= s.q.min()) &
+            (df_ref.q <= s.q.max())
         ].sort_values("q")
+        if ref.empty:
+            raise ValueError("No overlapping q range.")
         q = ref.q.to_numpy()
         I_s = np.interp(q, s.q, s.I)
         sigma = ref.err_I.to_numpy()
         y = ref.I.to_numpy().copy()
         cols, free, lb, ub = [], [], [], []
         if scale is None:
-            cols.append(I_s); free.append("scale"); lb.append(bounds[0][0]); ub.append(bounds[1][0])
+            cols.append(I_s)
+            free.append("scale")
+            lb.append(bounds[0][0])
+            ub.append(bounds[1][0])
         else:
             y -= scale * I_s
         if offset is None:
-            cols.append(np.ones_like(q)); free.append("offset"); lb.append(bounds[0][1]); ub.append(bounds[1][1])
+            cols.append(np.ones_like(q))
+            free.append("offset")
+            lb.append(bounds[0][1])
+            ub.append(bounds[1][1])
         else:
             y -= offset
         best = {"scale": scale, "offset": offset}
@@ -427,20 +441,30 @@ class SAXS_Measurement(Measurement):
         if free:
             A = np.column_stack(cols) / sigma[:, None]
             sol = lsq_linear(A, y / sigma, bounds=(lb, ub))
-            cov = np.linalg.inv(A.T @ A)
+            cov = np.linalg.pinv(A.T @ A)
             for name, val, e in zip(free, sol.x, np.sqrt(np.diag(cov))):
                 best[name], err[name] = val, e
+        # Calculate fit and residuals over overlap
         model = best["scale"] * I_s + best["offset"]
         res = (ref.I.to_numpy() - model) / sigma
         dof = len(q) - len(free)
-        out = pd.DataFrame({"q": q, "I": model, "res": res})
-        if "err_I" in s:
-            out["err_I"] = abs(best["scale"]) * np.interp(q, s.q, s.err_I)
-        return {"df": out, "df_ref": ref, "scale": best["scale"], "offset": best["offset"],
-                "err_scale": err["scale"], "err_offset": err["offset"],
-                "chi2": float(np.sum(res**2) / dof) if dof > 0 else np.nan}
+        out = pd.DataFrame({'q': q, "I": model, "err_I": best["scale"]*sigma, "res": res})
+        df_scaled = df_scale.copy()
+        df_scaled.I = best["offset"] + df_scaled.I * best["scale"]
+        df_scaled.err_I = df_scaled.err_I * best["scale"]
+        return {
+            "df": out,
+            "df_ref": ref,
+            "df_scaled": df_scaled,
+            "scale": best["scale"],
+            "offset": best["offset"],
+            "err_scale": err["scale"],
+            "err_offset": err["offset"],
+            "chi2": float(np.sum(res**2) / dof) if dof > 0 else np.nan
+        }
 
     def get_rg(self, df=None, qmin=0, qmax=10,
+               diagnostics=False,
                plot=False, Rg0=1, I00=None, ax=None,
                bounds=((0, 0), (np.inf, np.inf)),
                plot_kwargs=None,
@@ -559,11 +583,110 @@ class SAXS_Measurement(Measurement):
                  candidate[1] < best[1])):
                 best = candidate
         if best is None:
-            raise ValueError(
-                "No acceptable Guinier range found. "
-                "Try relaxing max_chi2 or max_qrg, "
-                "or check the input data."
-            )
+            if diagnostics:
+                print("\n========== GUINIER DIAGNOSTICS ==========")
+                print(f"Number of valid data points: {n}")
+                print(f"min_points: {min_points}")
+                print(f"max_qrg: {max_qrg}")
+                print(f"max_chi2: {max_chi2}")
+                # Test every interval and retain its best result
+                candidates = []
+                for i0 in range(min(n, 50) - min_points + 1):
+                    for j0 in range(i0 + min_points, min(n, 50) + 1):
+                        xx = x[i0:j0]
+                        yy = y[i0:j0]
+                        ww = w[i0:j0]
+                        W0 = ww.sum()
+                        xm = np.sum(ww * xx) / W0
+                        ym = np.sum(ww * yy) / W0
+                        Sxx = np.sum(ww * (xx - xm)**2)
+                        Sxy = np.sum(ww * (xx - xm) * (yy - ym))
+                        if Sxx <= 0:
+                            continue
+                        slope0 = Sxy / Sxx
+                        intercept0 = ym - slope0 * xm
+                        if slope0 >= 0:
+                            continue
+                        rg0 = np.sqrt(-3 * slope0)
+                        i00 = np.exp(intercept0)
+                        residual = yy - (intercept0 + slope0 * xx)
+                        chi0 = np.sum(ww * residual**2) / (j0 - i0 - 2)
+                        qrg0 = q[j0 - 1] * rg0
+                        candidates.append({
+                            "i": i0,
+                            "j": j0,
+                            "n": j0-i0,
+                            "Rg": rg0,
+                            "I0": i00,
+                            "chi2": chi0,
+                            "qRg": qrg0,
+                            "bounds": (
+                                bounds[0][0] <= rg0 <= bounds[1][0]
+                                and bounds[0][1] <= i00 <= bounds[1][1]
+                            ),
+                            "qrg_ok": qrg0 <= max_qrg,
+                            "chi2_ok": (
+                                max_chi2 is None or chi0 <= max_chi2
+                            )
+                        })
+                if candidates:
+                    # Best candidates by chi2, regardless of acceptance
+                    candidates.sort(key=lambda c: c["chi2"])
+                    print("\nBest 10 candidate intervals:")
+                    for c in candidates[:10]:
+                        print(
+                            f"q={q[c['i']]:.5g}-{q[c['j']-1]:.5g} "
+                            f"n={c['n']:3d} "
+                            f"Rg={c['Rg']:8.3f} "
+                            f"qRg={c['qRg']:.3f} "
+                            f"chi2={c['chi2']:.3f} "
+                            f"bounds={c['bounds']} "
+                            f"qRg_ok={c['qrg_ok']} "
+                            f"chi2_ok={c['chi2_ok']}"
+                        )
+                    # Plot data and best candidate
+                    import matplotlib.pyplot as plt
+                    fig, axes = plt.subplots(2, 1, figsize=(9, 8))
+                    ax1, ax2 = axes
+                    ax1.errorbar(q, I, yerr=err_I, fmt='.', alpha=0.6)
+                    ax1.set_yscale('log')
+                    ax1.set_xlabel('q')
+                    ax1.set_ylabel('I(q)')
+                    ax2.errorbar(
+                        x, y, yerr=sigma, fmt='.', alpha=0.5,
+                        label='Data'
+                    )
+                    for c in candidates[:5]:
+                        sl = slice(c["i"], c["j"])
+                        xx = x[sl]
+                        yy = (
+                            np.log(c["I0"])
+                            - c["Rg"]**2 * xx / 3
+                        )
+                        ax2.plot(
+                            xx, yy,
+                            label=f"Rg={c['Rg']:.2f}, chi2={c['chi2']:.2f}"
+                        )
+                    ax2.set_xlabel('q²')
+                    ax2.set_ylabel('ln(I)')
+                    ax2.legend()
+                    plt.tight_layout()
+                    plt.show()
+                else:
+                    print("No negative-slope candidate intervals found.")
+                print("=========================================\n")
+            print("No acceptable Guinier range found.")
+            return {
+                'Rg': np.nan,
+                'err_Rg': np.nan,
+                'I0': np.nan,
+                'err_I0': np.nan,
+                'chi2': np.nan,
+                'qmin_fit': q,
+                'qmax_fit': q,
+                'qRg': np.nan,
+                'n_points': n
+            }
         # Extract best fit
         npoints, redchi2, i, j, slope, intercept = best
         fitdf = datadf.iloc[i:j]
@@ -575,13 +698,15 @@ class SAXS_Measurement(Measurement):
         W = sw[j] - sw[i]
         X = sx[j] - sx[i]
         XX = sxx[j] - sxx[i]
-        cov = np.linalg.inv(
+        cov = np.linalg.pinv(
             np.array([[W, X], [X, XX]])
         )
         err_slope = np.sqrt(cov[1, 1])
         err_intercept = np.sqrt(cov[0, 0])
         err_Rg = 3 / (2 * Rg) * err_slope
         err_I0 = I0 * err_intercept
+        if redchi2 > 2:
+            print("Warning: get_rg: chi2 = ", redchi2)
         outdict = {
             'Rg': Rg,
             'err_Rg': err_Rg,

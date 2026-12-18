@@ -22,20 +22,10 @@ classifiers = [
 ]
 
 dependencies = [
-    "numpy",
-    "scipy",
-    "pandas",
-    "matplotlib",
-    "PyQt6",
-    "MDAnalysis",
-    "pyFAI",
-    "sasview",
-    "mdtraj",
-    "pyqtgraph",
-    "sasmodels",
+    "jolysec",
+    "jolybl13a",
+    "jolygmx"
 ]
-[project.optional-dependencies]
-detector = ["pyFAI", "fabio"]
 
 [project.scripts]
 jolymer-regals = "jolymer.gui.regals.app:main"
