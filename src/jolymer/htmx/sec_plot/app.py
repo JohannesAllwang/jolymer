@@ -20,6 +20,7 @@ from matplotlib.ticker import FixedLocator, FuncFormatter, MultipleLocator
 from jolysec.sas.CoupledMeasurement import CoupledMeasurement, ms_from_folder
 from jolysec.uv.onlineUV import onlineUV
 from jolysec.sas.SEC_SWAXS import SEC_SWAXS
+from jolybl13a.sas.biosaxs13A import biosaxs13A
 
 ROOT = Path(os.environ.get("SEC_DATA_ROOT", ".")).resolve()
 CONSOLE = os.environ.get("SEC_CONSOLE") == "1"  # runs arbitrary Python!
