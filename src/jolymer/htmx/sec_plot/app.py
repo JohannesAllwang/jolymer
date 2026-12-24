@@ -138,7 +138,8 @@ def align():
     if v["method"] == "From H5":
         state.align_from_h5()
     elif v["method"] == "From Para":
-        state.align_from_Para()
+        # state.align_from_Para()
+        log("Current loading already asigns times from Para file")
         if CHECKS["refine"]:
             state.refine_alignment()
     else:

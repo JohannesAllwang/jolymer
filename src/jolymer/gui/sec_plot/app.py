@@ -536,12 +536,12 @@ class SecMainWindow(QMainWindow):
 
     def run_alignment(self):
         method = self.align_method.currentText()
-        if method == "From H5":
-            self._align_from_h5()
-        elif method == "From Para":
-            self._align_from_para()
-        elif method == "Stochastic fit":
-            self._align_stochastic()
+        # if method == "From H5":
+        #     self._align_from_h5()
+        # elif method == "From Para":
+        #     self._align_from_para()
+        # elif method == "Stochastic fit":
+        #     self._align_stochastic()
         self.update_plot()
 
     def _align_from_para(self):
