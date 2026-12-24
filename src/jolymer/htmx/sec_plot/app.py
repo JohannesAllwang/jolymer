@@ -212,12 +212,12 @@ def plot3d():
     wl, t = df["wl"].to_numpy(float), np.asarray(uv.get_time(), float)
     if len(t) != data.shape[1]:
         raise ValueError(f"Time length {len(t)} != {data.shape[1]} columns")
-    fig = Figure(figsize=(9, 7))
-    ax = fig.add_subplot(111, projection="3d")
-    T, WL = np.meshgrid(t, wl)
-    ax.plot_surface(T, WL, data, cmap="viridis", linewidth=0)
-    ax.set(xlabel="Time (s)", ylabel="Wavelength (nm)", zlabel="Absorbance")
-    plot_src = image(fig)
+    fig = go.Figure(go.Surface(x=t, y=wl, z=data, colorscale="Viridis"))
+    fig.update_layout(height=650, scene=dict(
+        xaxis_title="Time (s)", yaxis_title="Wavelength (nm)",
+        zaxis_title="Absorbance"))
+    plot_src = ""
+    plot_div = fig.to_html(full_html=False, include_plotlyjs=False)
 
 
 def save_state():
