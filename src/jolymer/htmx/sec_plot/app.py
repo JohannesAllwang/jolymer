@@ -17,6 +17,9 @@ from jinja2 import Environment, FileSystemLoader
 from matplotlib.figure import Figure
 from matplotlib.ticker import FixedLocator, FuncFormatter, MultipleLocator
 
+import plotly.graph_objects as go
+from plotly.offline import get_plotlyjs_version
+
 from jolysec.sas.CoupledMeasurement import CoupledMeasurement, ms_from_folder
 from jolysec.uv.onlineUV import onlineUV
 from jolysec.sas.SEC_SWAXS import SEC_SWAXS
@@ -42,6 +45,7 @@ v = dict(  # form values
 CHECKS = dict(refine=False, apply_shift=True, minutes=False)
 align_result = "not aligned yet"
 plot_src = ""
+plot_div = ""
 templates = Environment(
     loader=FileSystemLoader(Path(__file__).parent / "templates"), autoescape=True)
 
@@ -204,7 +208,8 @@ def update_plot():
 
 
 def plot3d():
-    global plot_src
+    global plot_src, plot_div
+    plot_div = ""
     need_data(saxs=False)
     uv = state.CM.uv
     df = uv.load_data()
@@ -265,6 +270,7 @@ ACTIONS = {f.__name__: f for f in (load_uv, load_saxs, run_autorg, align,
 def render(name, **extra):
     return templates.get_template(name).render(
         v=v, checks=CHECKS, console=CONSOLE, plot_src=plot_src,
+        plot_div=plot_div, plotly_version=get_plotlyjs_version(),
         log_text="\n".join(logs), result=align_result, **extra)
 
 

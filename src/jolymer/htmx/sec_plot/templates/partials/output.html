@@ -1,6 +1,8 @@
 {# Used on page load, and again (oob = swap by id) after every action #}
 <div id="plot" {% if oob %}hx-swap-oob="true"{% endif %}>
-  {% if plot_src %}
+  {% if plot_div %}
+    {{ plot_div|safe }}
+  {% elif plot_src %}
     <img class="w-full" src="{{ plot_src }}" alt="plot">
     <a class="underline" href="{{ plot_src }}" download="plot.png">Download PNG</a>
   {% else %}
