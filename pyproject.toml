@@ -24,7 +24,7 @@ classifiers = [
 dependencies = [
     "jolysec",
     "jolybl13a",
-    "jolygmx"
+    "jolygmx",
 ]
 
 [project.scripts]

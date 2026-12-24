@@ -108,10 +108,13 @@ def run_autorg():
 
 
 def load_saxs():
-    state.CM.saxs_list = ms_from_folder(
-        path=saxs_folder(), file_prefix=v["pattern"], min_seqi=0,
-        max_seqi=100000, q_beamstop=0.006, exclude_seqi=[],
-        frame_time=2.1, angular_unit="A")
+    detector_immage = biosaxs13A(path=saxs_folder(),
+                                 file_prefix=v["pattern"],
+                             filename=f"{v['pattern']}_2.dat")
+    state.CM.saxs_list = detector_immage.get_ms(file_prefix=v['pattern'],
+                                min_seqi=0, max_seqi=100000,
+                                q_beamstop=0.0065
+                                )
     log(f"Loaded {len(state.CM.saxs_list)} SAXS frames")
     if state.CM.uv is not None:
         old = state.CM.uv.get_filename()
